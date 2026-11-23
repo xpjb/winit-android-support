@@ -108,6 +108,10 @@ pub enum ImeCommand {
     },
     SelectionHaptic,
     MoveTaskToBack,
+    SetKeyboardVisible {
+        session_id: TextInputSessionId,
+        visible: bool,
+    },
 }
 
 impl ImeCommand {
@@ -139,6 +143,9 @@ impl ImeCommand {
             },
             Self::SelectionHaptic => [5, 0, 0, 0, 0, 0, 0, 0],
             Self::MoveTaskToBack => [6, 0, 0, 0, 0, 0, 0, 0],
+            Self::SetKeyboardVisible { session_id, visible } => {
+                [7, session_id.into_raw() as i64, i64::from(visible), 0, 0, 0, 0, 0]
+            },
         }
     }
 }
@@ -690,15 +697,26 @@ impl CoreWindow for Window {
                 });
             },
             ImeRequest::Update(request_data) => {
-                let Some(session_id) = state.active_session else {
+                let Some(active_session) = state.active_session else {
                     return Err(ImeRequestError::NotEnabled);
                 };
                 update_ime_state(&mut state, request_data, self.shared.scale_factor());
-                self.shared.queue_ime_command(ImeCommand::Update {
-                    session_id,
-                    hint: state.hint,
-                    purpose: state.purpose,
-                    cursor_area: state.cursor_area,
+                let session_id = state.configured_session.unwrap_or(active_session);
+                self.shared.queue_ime_command(if session_id == active_session {
+                    ImeCommand::Update {
+                        session_id,
+                        hint: state.hint,
+                        purpose: state.purpose,
+                        cursor_area: state.cursor_area,
+                    }
+                } else {
+                    state.active_session = Some(session_id);
+                    ImeCommand::Enable {
+                        session_id,
+                        hint: state.hint,
+                        purpose: state.purpose,
+                        cursor_area: state.cursor_area,
+                    }
                 });
             },
             ImeRequest::Disable => {
@@ -801,8 +819,12 @@ impl ActiveEventLoopExtJavaActivity for dyn CoreActiveEventLoop + '_ {
 }
 
 pub trait WindowExtJavaActivity {
-    /// Sets the application-owned ID to attach to the next enabled text-input connection.
+    /// Sets the application-owned ID for the next IME enable or update request.
     fn set_text_input_session(&self, session_id: TextInputSessionId);
+
+    /// Requests keyboard visibility without replacing the active text-input connection.
+    /// Returns false if no text session is active.
+    fn set_keyboard_visible(&self, visible: bool) -> bool;
 
     /// Returns whether Android currently reports the software keyboard as visible.
     fn keyboard_visible(&self) -> bool;
@@ -822,6 +844,17 @@ impl WindowExtJavaActivity for dyn CoreWindow + '_ {
         let window =
             self.cast_ref::<Window>().expect("window is not a Java-Activity Android window");
         window.set_text_input_session(session_id);
+    }
+
+    fn set_keyboard_visible(&self, visible: bool) -> bool {
+        let window =
+            self.cast_ref::<Window>().expect("window is not a Java-Activity Android window");
+        let session_id = window.shared.ime.lock().unwrap().active_session;
+        let Some(session_id) = session_id else { return false };
+        if window.shared.keyboard_visible() != visible {
+            window.shared.queue_ime_command(ImeCommand::SetKeyboardVisible { session_id, visible });
+        }
+        true
     }
 
     fn keyboard_visible(&self) -> bool {

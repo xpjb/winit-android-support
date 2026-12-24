@@ -44,6 +44,7 @@ public class WinitActivity extends Activity
     private int textPurpose;
     private ActionMode inputMenu;
     private long inputMenuSession = -1;
+    private long pendingTextMenuSession = -1;
 
     protected String nativeLibraryName() {
         try {
@@ -354,16 +355,36 @@ public class WinitActivity extends Activity
         }
     }
 
+    void textConnectionCreated(long sessionId) {
+        if (pendingTextMenuSession != sessionId || surfaceView == null) {
+            return;
+        }
+        surfaceView.post(
+                () -> {
+                    if (pendingTextMenuSession == sessionId
+                            && activeTextSession == sessionId
+                            && surfaceView.inputConnection(sessionId) != null) {
+                        showTextMenu(sessionId);
+                    }
+                });
+    }
+
     void textConnectionClosed(WinitInputConnection connection) {
         surfaceView.clearInputConnection(connection);
         if (inputMenuSession == connection.sessionId()) {
             finishTextMenu();
+        } else if (pendingTextMenuSession == connection.sessionId()) {
+            pendingTextMenuSession = -1;
         }
     }
 
     private void showTextMenu(long sessionId) {
+        if (nativeHandle == 0 || activeTextSession != sessionId) {
+            return;
+        }
         WinitInputConnection connection = surfaceView.inputConnection(sessionId);
         if (connection == null) {
+            pendingTextMenuSession = sessionId;
             return;
         }
         finishTextMenu();
@@ -442,6 +463,7 @@ public class WinitActivity extends Activity
         ActionMode menu = inputMenu;
         inputMenu = null;
         inputMenuSession = -1;
+        pendingTextMenuSession = -1;
         if (menu != null) {
             menu.finish();
         }
@@ -675,6 +697,7 @@ public class WinitActivity extends Activity
                                 multiline,
                                 secure);
             }
+            activity.textConnectionCreated(textSession);
             return inputConnection;
         }
 
